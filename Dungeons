@@ -1,0 +1,976 @@
+--[[
+    T-T Flex  |  by Comatozze
+    Blox Fruits · Dungeon only
+]]
+
+if getgenv().TTFlexUI then pcall(function() getgenv().TTFlexUI:Destroy() end) end
+getgenv().TTFlexRunning = true
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local VirtualUser = game:GetService("VirtualUser")
+local LP = Players.LocalPlayer
+
+local function safe(fn, ...)
+    local ok, res = pcall(fn, ...)
+    if ok then return res end
+end
+
+repeat task.wait(0.2) until game:IsLoaded() and LP and LP.Parent
+
+local Data = safe(function() return LP:WaitForChild("Data", 30) end)
+local RS = game:GetService("ReplicatedStorage")
+local Remotes = RS:WaitForChild("Remotes", 30)
+local CommF = Remotes:WaitForChild("CommF_", 30)
+local Modules = RS:WaitForChild("Modules", 30)
+local Net = Modules:WaitForChild("Net", 30)
+local RegisterAttack = Net:WaitForChild("RE/RegisterAttack", 20)
+local RegisterHit = safe(function() return require(Modules.Net):RemoteEvent("RegisterHit", true) end)
+local Map = workspace:WaitForChild("Map", 30)
+local Enemies = workspace:WaitForChild("Enemies", 30)
+
+safe(function()
+    local CU = require(Modules:WaitForChild("CombatUtil", 15))
+    if CU and CU.CanAttack and hookfunction then
+        hookfunction(CU.CanAttack, function() return true end)
+    end
+end)
+safe(function() sethiddenproperty(LP, "SimulationRadius", math.huge) end)
+
+local IMG_BG = "https://files.catbox.moe/46w2qf.png"
+local IMG_LOGO = "https://files.catbox.moe/in6tep.png"
+
+-- ============================================================
+-- CONFIG
+-- ============================================================
+local BASE_PRIORITY = {
+    "Hyper", "Overflow", "Fortress", "Lifesteal", "Shadow", "Sniper",
+    "Unbreakable", "Health", "Defense", "Armor", "Melee", "Sword", "Fruit", "Gun",
+}
+
+local Cfg = {
+    AutoKill = false, AutoCard = false, FastTween = false,
+    AutoStartDungeon = false, AutoJoin = false, PlayersRequired = 2,
+    AutoStartParty = true, DestroyProps = true, AttackRange = 250,
+    Height = 15, TweenSpeed = 320, PosMethod = "Above", Weapon = "Melee",
+    AutoHaki = true, BringMobs = true, InstantKill = false, AntiAFK = true,
+    AutoLoad = false, ScriptURL = "", CardPriority = table.clone(BASE_PRIORITY),
+    CardConfirm = true, LogoPos = nil,
+}
+
+local DIR, FILE = "TTFlex", "TTFlex/options.json"
+local function saveOptions()
+    if not writefile then return false end
+    return safe(function()
+        if not isfolder(DIR) then makefolder(DIR) end
+        writefile(FILE, HttpService:JSONEncode(Cfg))
+        return true
+    end) == true
+end
+safe(function()
+    if isfile and isfile(FILE) then
+        local t = HttpService:JSONDecode(readfile(FILE))
+        for k, v in pairs(t) do if Cfg[k] ~= nil then Cfg[k] = v end end
+    end
+end)
+
+local St = { Run = true, Gen = 0, Active = false, Status = "Inactivo", LastAtk = 0, LastCard = 0, LastScan = 0, LastHub = 0, Rooms = {}, Speed = Cfg.TweenSpeed, Diag = "" }
+local CD, Tries = {}, {}
+
+-- ============================================================
+-- BASE
+-- ============================================================
+local function char() local c = LP.Character; if c and c.Parent and c:FindFirstChild("HumanoidRootPart") then return c end end
+local function hrp() local c = char(); return c and c:FindFirstChild("HumanoidRootPart") end
+local function hum() local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
+local function alive() local h = hum(); return h and h.Health > 0 and hrp() ~= nil end
+local function dist(p) local r = hrp(); if not r or not p then return math.huge end; return (r.Position - p).Magnitude end
+local function stopTween() St.Gen += 1; St.Active = false end
+
+local function tweenTo(cf)
+    if typeof(cf) == "Vector3" then cf = CFrame.new(cf) end
+    local r = hrp()
+    if not r or not alive() then return end
+    if (r.Position - cf.Position).Magnitude < 4 then return end
+    St.Gen += 1
+    local gen = St.Gen
+    St.Active = true
+    task.spawn(function()
+        local conn
+        conn = RunService.Heartbeat:Connect(function(dt)
+            local r2 = hrp()
+            if gen ~= St.Gen or not r2 or not alive() then
+                if conn then conn:Disconnect() end
+                St.Active = false
+                return
+            end
+            local d = (r2.Position - cf.Position).Magnitude
+            if d <= 3 then
+                r2.CFrame = cf
+                conn:Disconnect()
+                St.Active = false
+                return
+            end
+            r2.CFrame = r2.CFrame:Lerp(cf, math.clamp(math.max(St.Speed * dt, 1) / d, 0, 1))
+        end)
+    end)
+end
+
+local function farmCF(pos)
+    local y = Cfg.Height
+    if Cfg.PosMethod == "Orbit" then
+        local a = tick() * 4
+        return CFrame.new(pos + Vector3.new(math.cos(a) * 7, y, math.sin(a) * 7))
+    end
+    return CFrame.new(pos + Vector3.new(0, y, 1))
+end
+
+local function noclip()
+    local c = char()
+    if not c then return end
+    for _, p in ipairs(c:GetDescendants()) do
+        if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
+    end
+end
+
+local function haki()
+    if not Cfg.AutoHaki or not Data then return end
+    local c = char()
+    if not c then return end
+    safe(function()
+        if not c:HasTag("Buso") and Data.Beli.Value >= 25000 then
+            CommF:InvokeServer("BuyHaki", "Buso")
+        elseif c:HasTag("Buso") and not c:FindFirstChild("HasBuso") then
+            CommF:InvokeServer("Buso")
+        end
+    end)
+end
+
+local function equip()
+    local c, bp = char(), LP:FindFirstChild("Backpack")
+    if not c or not bp then return end
+    local cur = c:FindFirstChildOfClass("Tool")
+    if cur and cur.ToolTip == Cfg.Weapon then return end
+    local h = c:FindFirstChildOfClass("Humanoid")
+    for _, t in ipairs(bp:GetChildren()) do
+        if t:IsA("Tool") and t.ToolTip == Cfg.Weapon then
+            if h then h:EquipTool(t) end
+            return
+        end
+    end
+end
+
+-- ============================================================
+-- COMBATE
+-- ============================================================
+local function scanEnemies(origin, radius, maxN)
+    local tmp, out = {}, {}
+    if not origin then return out end
+    for _, e in ipairs(Enemies:GetChildren()) do
+        if e ~= LP.Character and e.Name ~= "Blank Buddy" and not e:GetAttribute("IsBoat") then
+            local h = e:FindFirstChildOfClass("Humanoid")
+            local p = e:FindFirstChild("HumanoidRootPart") or e.PrimaryPart
+            if h and h.Health > 0 and p then
+                local d = (p.Position - origin).Magnitude
+                if d <= radius then table.insert(tmp, { e, p, d }) end
+            end
+        end
+    end
+    table.sort(tmp, function(a, b) return a[3] < b[3] end)
+    for i = 1, math.min(#tmp, maxN) do out[i] = { tmp[i][1], tmp[i][2] } end
+    return out
+end
+
+local function attack(origin, radius)
+    local c = char()
+    if not c then return end
+    local tool = c:FindFirstChildOfClass("Tool")
+    if not tool then return end
+    local tip = tool.ToolTip
+    if tip == "Gun" then return end
+    local r = hrp()
+    local maxHits = (r and r:FindFirstChild("Buddha")) and 10 or 2
+    local hits = scanEnemies(origin or (r and r.Position), radius or Cfg.AttackRange, maxHits)
+    if #hits == 0 then return end
+
+    if tip == "Blox Fruit" then
+        local lcr = tool:FindFirstChild("LeftClickRemote")
+        if lcr then
+            safe(function() lcr:FireServer(Vector3.new(0.01, -500, 0.01), 1, true) end)
+            return
+        end
+    end
+
+    safe(function() RegisterAttack:FireServer(0) end)
+    safe(function() tool:Activate() end)
+    if RegisterHit then
+        safe(function()
+            RegisterHit:FireServer(hits[1][2], hits, nil, nil, tostring(LP.UserId):sub(2, 4) .. tostring(tick()):sub(-5))
+        end)
+    end
+end
+
+local function bring(e)
+    if not Cfg.BringMobs then return end
+    local r = hrp()
+    local p = e and (e:FindFirstChild("HumanoidRootPart") or e.PrimaryPart)
+    if not r or not p then return end
+    if (p.Position - r.Position).Magnitude <= 35 then return end
+    if p:FindFirstChild("TTBring") then return end
+    local bp = Instance.new("BodyPosition")
+    bp.Name = "TTBring"
+    bp.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+    bp.P = 12000
+    bp.D = 800
+    bp.Position = r.Position
+    bp.Parent = p
+    task.delay(1, function() if bp and bp.Parent then bp:Destroy() end end)
+end
+
+-- ============================================================
+-- DUNGEON
+-- ============================================================
+local function dungeon() return Map:FindFirstChild("Dungeon") end
+
+local function islandNear(pos)
+    local d = dungeon()
+    if not d then return nil end
+    local best, bestD = nil, math.huge
+    for i = 1, 120 do
+        local isl = d:FindFirstChild(tostring(i))
+        if isl then
+            local p = isl:GetPivot().Position
+            local flat = (Vector3.new(p.X, 0, p.Z) - Vector3.new(pos.X, 0, pos.Z)).Magnitude
+            local ext = isl:GetExtentsSize()
+            if flat < math.max(ext.X, ext.Z) / 2 + 340 and flat < bestD then
+                bestD = flat
+                best = isl
+            end
+        end
+    end
+    return best
+end
+
+local function nextTP(isl)
+    local n = isl and tonumber(isl.Name)
+    local d = dungeon()
+    if not d or not n then return nil end
+    local nx = d:FindFirstChild(tostring(n + 1))
+    local tp = nx and nx:FindFirstChild("ExitTeleporter")
+    return tp and tp:FindFirstChild("Root")
+end
+
+local function props(isl)
+    if not Cfg.DestroyProps then return end
+    local pr = isl and isl:FindFirstChild("Props")
+    if not pr then return end
+    for _, p in ipairs(pr:GetChildren()) do
+        local prompt = p:FindFirstChildWhichIsA("ProximityPrompt", true)
+        local pos = p:GetPivot().Position
+        if prompt and prompt.Enabled then
+            if dist(pos) < 14 then safe(fireproximityprompt, prompt, math.huge) end
+            return
+        end
+        if p:GetAttribute("KitsuneMarkActive") or p:GetAttribute("Speed") == 5 then
+            if dist(pos) > 10 then
+                tweenTo(CFrame.new(pos + Vector3.new(0, 6, 0)))
+            else
+                tweenTo(CFrame.new(pos + Vector3.new(0, 18, 0)))
+                haki()
+                equip()
+                safe(attack, pos, 90)
+            end
+            return
+        end
+    end
+end
+
+RunService.Heartbeat:Connect(function()
+    if not St.Run or not Cfg.AutoKill or not alive() then return end
+    if tick() - St.LastAtk < 0.045 then return end
+    St.LastAtk = tick()
+    local r = hrp()
+    if not r then return end
+    local isl = islandNear(r.Position)
+    safe(attack, isl and isl:GetPivot().Position or r.Position, Cfg.AttackRange)
+end)
+
+local function dungeonStep()
+    local r = hrp()
+    if not r then return end
+    local isl = islandNear(r.Position)
+    if not isl then St.Status = "Buscando isla"; return end
+
+    local list = scanEnemies(isl:GetPivot().Position, 420, 12)
+
+    if Cfg.InstantKill then
+        for _, e in ipairs(list) do
+            local h = e[1]:FindFirstChildOfClass("Humanoid")
+            if h and h.Health > 0 then safe(function() h.Health = 0 end) end
+        end
+    end
+
+    if #list == 0 then
+        props(isl)
+        local tp = nextTP(isl)
+        if tp then
+            St.Status = "Isla " .. isl.Name .. " limpia"
+            tweenTo(CFrame.new(tp.Position + Vector3.new(0, 7, 0)))
+        else
+            St.Status = "Isla " .. isl.Name
+            local last = scanEnemies(r.Position, 500, 1)[1]
+            if last then tweenTo(farmCF(last[2].Position)) end
+        end
+        return
+    end
+
+    local t = list[1]
+    tweenTo(farmCF(t[2].Position))
+    haki()
+    equip()
+    bring(t[1])
+    St.Status = string.format("Atacando · %d", #list)
+end
+
+-- ============================================================
+-- CARTAS
+-- ============================================================
+local function click(g)
+    if not g or not g:IsA("GuiButton") then return false end
+    local ok = false
+    if firesignal then
+        if pcall(firesignal, g.Activated) then ok = true end
+        if pcall(firesignal, g.MouseButton1Click) then ok = true end
+    end
+    if not ok then
+        safe(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton1(g.AbsolutePosition + g.AbsoluteSize / 2)
+        end)
+    end
+    return true
+end
+
+local function cards()
+    if not Cfg.AutoCard then return end
+    if tick() - St.LastCard < 0.15 then return end
+    St.LastCard = tick()
+    local pg = LP:FindFirstChild("PlayerGui")
+    if not pg then return end
+    local now = tick()
+    local best, bestScore = nil, math.huge
+
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("TextLabel") and d.Name == "DisplayName" and d.Text ~= "" and d.Parent:IsA("GuiButton") then
+            local txt = d.Text:gsub("<[^>]+>", ""):lower()
+            for i, n in ipairs(Cfg.CardPriority) do
+                if txt:find(n:lower(), 1, true) and (CD[d] or 0) <= now and (Tries[d] or 0) < 5 and i < bestScore then
+                    bestScore = i
+                    best = d
+                end
+            end
+        end
+    end
+
+    if best then
+        Tries[best] = (Tries[best] or 0) + 1
+        CD[best] = now + 0.4
+        click(best.Parent)
+        return
+    end
+
+    if Cfg.CardConfirm then
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("TextButton") and d.Visible and d.Text ~= "" then
+                local t = d.Text:lower()
+                if (t:find("confirm", 1, true) or t:find("select", 1, true)) and (CD[d] or 0) <= now then
+                    CD[d] = now + 0.35
+                    click(d)
+                    return
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- PARTY
+-- ============================================================
+local function countIn(obj)
+    local best = 0
+    for _, g in ipairs(obj:GetDescendants()) do
+        if g:IsA("TextLabel") and g.Text then
+            local a = g.Text:match("(%d+)%s*/%s*4")
+            if a then best = math.max(best, tonumber(a) or 0) end
+        end
+    end
+    return best
+end
+
+local function scanRooms()
+    if tick() - St.LastScan < 1.2 then return St.Rooms end
+    St.LastScan = tick()
+    local found, seen = {}, {}
+    for _, root in ipairs({ Map, workspace }) do
+        for _, d in ipairs(root:GetDescendants()) do
+            local n = d.Name:lower()
+            if not seen[d] and (n:find("party") or n:find("room") or n:find("portal")) and (d:IsA("Model") or d:IsA("Folder") or d:IsA("BasePart")) then
+                local prompt = d:FindFirstChildWhichIsA("ProximityPrompt", true)
+                local clicker = d:FindFirstChildWhichIsA("ClickDetector", true)
+                if prompt or clicker then
+                    seen[d] = true
+                    local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
+                    table.insert(found, { obj = d, prompt = prompt, clicker = clicker, count = countIn(d), pos = pos, d = dist(pos) })
+                end
+            end
+        end
+    end
+    table.sort(found, function(a, b) return a.d < b.d end)
+    St.Rooms = found
+    return found
+end
+
+local function fireStart(room)
+    for _, d in ipairs(room:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.Enabled and (d.ActionText or ""):lower():find("start") then
+            safe(fireproximityprompt, d, math.huge)
+            return true
+        end
+    end
+    local pg = LP:FindFirstChild("PlayerGui")
+    if pg then
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("TextButton") and d.Visible and (d.Text or ""):lower():find("start", 1, true) then
+                click(d)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function partyStep()
+    if not Cfg.AutoJoin then return end
+    local rooms = scanRooms()
+    if #rooms == 0 then
+        if tick() - St.LastHub > 10 then
+            St.LastHub = tick()
+            safe(function() Net["RF/DungeonNPCNetworkFunction"]:InvokeServer("TeleportToDungeonHub", false) end)
+        end
+        St.Status = "Buscando party room"
+        return
+    end
+
+    local best, score = nil, -math.huge
+    for _, r in ipairs(rooms) do
+        local s = (r.count >= Cfg.PlayersRequired and 500 or 0) + r.count * 25 - r.d * 0.02
+        if s > score then score = s; best = r end
+    end
+    if not best then return end
+
+    St.Status = string.format("Party %d/%d", best.count, Cfg.PlayersRequired)
+    if best.d > 30 then
+        tweenTo(CFrame.new(best.pos + Vector3.new(0, 5, 0)))
+        return
+    end
+    if best.count < Cfg.PlayersRequired then return end
+    if Cfg.AutoStartParty then fireStart(best.obj) end
+end
+
+-- ============================================================
+-- UI
+-- ============================================================
+local C = {
+    bg = Color3.fromRGB(10, 9, 13),
+    panel = Color3.fromRGB(17, 15, 22),
+    card = Color3.fromRGB(26, 23, 33),
+    line = Color3.fromRGB(52, 44, 66),
+    accent = Color3.fromRGB(168, 110, 240),
+    accent2 = Color3.fromRGB(214, 170, 255),
+    text = Color3.fromRGB(242, 238, 247),
+    dim = Color3.fromRGB(154, 147, 166),
+}
+
+local function new(cls, props, parent)
+    local o = Instance.new(cls)
+    for k, v in pairs(props or {}) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+local function corner(o, r) new("UICorner", { CornerRadius = UDim.new(0, r or 6) }, o) end
+local function stroke(o, c, t) new("UIStroke", { Color = c or C.line, Thickness = t or 1 }, o) end
+
+local Gui = safe(function() return gethui and gethui() end) or game:GetService("CoreGui")
+local SG = new("ScreenGui", { Name = "TTFlex", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 9999 }, Gui)
+getgenv().TTFlexUI = SG
+
+local Main = new("Frame", {
+    Size = UDim2.fromOffset(900, 560),
+    Position = UDim2.new(0.5, -450, 0.5, -280),
+    BackgroundColor3 = C.bg,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+}, SG)
+corner(Main, 18)
+stroke(Main, C.accent, 1.5)
+
+local Scale = new("UIScale", {}, SG)
+
+local Photo = new("Frame", { Size = UDim2.fromOffset(330, 560), BackgroundColor3 = C.panel, BorderSizePixel = 0, ClipsDescendants = true }, Main)
+corner(Photo, 18)
+new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = IMG_BG, ScaleType = Enum.ScaleType.Crop }, Photo)
+local g1 = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.3, BorderSizePixel = 0 }, Photo)
+new("UIGradient", { Rotation = 0, Transparency = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 0.2), NumberSequenceKeypoint.new(0.55, 0.5), NumberSequenceKeypoint.new(1, 1) }) }, g1)
+local g2 = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.15, BorderSizePixel = 0 }, Photo)
+new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 0.9), NumberSequenceKeypoint.new(0.45, 0.45), NumberSequenceKeypoint.new(1, 0.05) }) }, g2)
+
+local Right = new("Frame", { Size = UDim2.new(1, -348, 1, -24), Position = UDim2.fromOffset(340, 12), BackgroundTransparency = 1 }, Main)
+
+local Title = new("TextLabel", {
+    Size = UDim2.fromOffset(330, 44), Position = UDim2.fromOffset(4, 2),
+    BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 38,
+    TextColor3 = Color3.new(1, 1, 1), TextXAlignment = Enum.TextXAlignment.Left, Text = "T-T Flex",
+}, Right)
+new("UIGradient", { Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+    ColorSequenceKeypoint.new(0.45, Color3.new(1, 1, 1)),
+    ColorSequenceKeypoint.new(1, C.accent2) }) }, Title)
+new("TextLabel", {
+    Size = UDim2.fromOffset(300, 14), Position = UDim2.fromOffset(6, 44),
+    BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 11,
+    TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left, Text = "by Comatozze",
+}, Right)
+
+local function topBtn(txt, x, cb)
+    local b = new("TextButton", {
+        Size = UDim2.fromOffset(28, 28), Position = UDim2.fromOffset(x, 10),
+        BackgroundColor3 = C.card, BorderSizePixel = 0, Font = Enum.Font.GothamBold,
+        TextSize = 14, TextColor3 = C.text, Text = txt, AutoButtonColor = false,
+    }, Right)
+    corner(b, 8)
+    b.MouseButton1Click:Connect(cb)
+end
+
+local Body = new("ScrollingFrame", {
+    Size = UDim2.new(1, 0, 1, -118), Position = UDim2.fromOffset(0, 62),
+    BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+    ScrollBarImageColor3 = C.accent, CanvasSize = UDim2.new(0, 0, 0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, Right)
+
+local Status = new("TextLabel", {
+    Size = UDim2.new(1, -4, 0, 14), Position = UDim2.new(0, 2, 1, -54),
+    BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10,
+    TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left, Text = "Inactivo",
+}, Right)
+
+local Footer = new("Frame", { Size = UDim2.new(1, 0, 0, 36), Position = UDim2.new(0, 0, 1, -40), BackgroundTransparency = 1 }, Right)
+new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, Footer)
+
+-- ============================================================
+-- WIDGETS
+-- ============================================================
+local function header(parent, text)
+    local h = new("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = C.card, BackgroundTransparency = 0.2, BorderSizePixel = 0 }, parent)
+    corner(h, 6)
+    new("Frame", { Size = UDim2.fromOffset(3, 14), Position = UDim2.fromOffset(8, 7), BackgroundColor3 = C.accent, BorderSizePixel = 0 }, h)
+    new("TextLabel", {
+        Size = UDim2.new(1, -24, 1, 0), Position = UDim2.fromOffset(18, 0),
+        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 12,
+        TextColor3 = C.accent, TextXAlignment = Enum.TextXAlignment.Left, Text = text,
+    }, h)
+end
+
+local function row(parent, title, desc, h)
+    local r = new("Frame", { Size = UDim2.new(1, 0, 0, h or 40), BackgroundTransparency = 1 }, parent)
+    new("TextLabel", {
+        Size = UDim2.new(1, -110, 0, 17), Position = UDim2.fromOffset(2, 3),
+        BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 12,
+        TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, Text = title,
+    }, r)
+    if desc then
+        new("TextLabel", {
+            Size = UDim2.new(1, -110, 0, 14), Position = UDim2.fromOffset(2, 20),
+            BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10,
+            TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left, Text = desc,
+        }, r)
+    end
+    return r
+end
+
+local function toggle(parent, key, cb)
+    local t = new("Frame", {
+        Size = UDim2.fromOffset(40, 20), Position = UDim2.new(1, -42, 0, 8),
+        BackgroundColor3 = Cfg[key] and C.accent or C.line,
+        BackgroundTransparency = Cfg[key] and 0 or 0.2, BorderSizePixel = 0,
+    }, parent)
+    corner(t, 999)
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(14, 14),
+        Position = Cfg[key] and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3),
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+    }, t)
+    corner(knob, 999)
+    local b = new("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "" }, t)
+    b.MouseButton1Click:Connect(function()
+        local v = not Cfg[key]
+        Cfg[key] = v
+        t.BackgroundColor3 = v and C.accent or C.line
+        t.BackgroundTransparency = v and 0 or 0.2
+        knob:TweenPosition(v and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.12, true)
+        if cb then safe(cb, v) end
+    end)
+end
+
+local function cycle(parent, key, opts, cb)
+    local b = new("TextButton", {
+        Size = UDim2.fromOffset(96, 24), Position = UDim2.new(1, -96, 0, 8),
+        BackgroundColor3 = C.card, BorderSizePixel = 0, Font = Enum.Font.GothamBold,
+        TextSize = 11, TextColor3 = C.accent2, Text = tostring(Cfg[key]), AutoButtonColor = false,
+    }, parent)
+    corner(b, 6)
+    stroke(b, C.line, 1)
+    b.MouseButton1Click:Connect(function()
+        local i = 1
+        for k, v in ipairs(opts) do if v == Cfg[key] then i = k break end end
+        i = i % #opts + 1
+        Cfg[key] = opts[i]
+        b.Text = tostring(opts[i])
+        if cb then safe(cb, opts[i]) end
+    end)
+end
+
+local function slider(parent, key, min, max, cb)
+    local track = new("Frame", { Size = UDim2.new(1, 0, 0, 4), Position = UDim2.new(0, 0, 0, 36), BackgroundColor3 = C.line, BorderSizePixel = 0 }, parent)
+    corner(track, 999)
+    local fill = new("Frame", { Size = UDim2.new((Cfg[key] - min) / (max - min), 0, 1, 0), BackgroundColor3 = C.accent, BorderSizePixel = 0 }, track)
+    corner(fill, 999)
+    new("TextLabel", {
+        Size = UDim2.fromOffset(46, 14), Position = UDim2.new(1, -46, 0, 18),
+        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 11,
+        TextColor3 = C.accent2, TextXAlignment = Enum.TextXAlignment.Right, Text = tostring(Cfg[key]),
+    }, parent)
+    local drag = false
+    track.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = true end
+    end)
+    UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end
+    end)
+    UIS.InputChanged:Connect(function(i)
+        if not drag then return end
+        if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+        local rel = math.clamp((i.Position.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+        local v = math.floor(min + (max - min) * rel + 0.5)
+        Cfg[key] = v
+        fill.Size = UDim2.new(rel, 0, 1, 0)
+        parent:FindFirstChildOfClass("TextLabel").Text = tostring(v)
+        if cb then safe(cb, v) end
+    end)
+end
+
+local function button(parent, text, cb, fill)
+    local b = new("TextButton", {
+        Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = fill and C.accent or C.card,
+        BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11,
+        TextColor3 = fill and Color3.new(1, 1, 1) or C.text, Text = text, AutoButtonColor = false,
+    }, parent)
+    corner(b, 7)
+    if not fill then stroke(b, C.line, 1) end
+    b.MouseButton1Click:Connect(function() safe(cb) end)
+end
+
+local function textbox(parent, key, ph)
+    local box = new("TextBox", {
+        Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = C.card, BorderSizePixel = 0,
+        Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.text, Text = Cfg[key] or "",
+        PlaceholderText = ph, PlaceholderColor3 = C.dim,
+        TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
+    }, parent)
+    corner(box, 6)
+    stroke(box, C.line, 1)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 8) }, box)
+    box.FocusLost:Connect(function() Cfg[key] = box.Text end)
+end
+
+-- ============================================================
+-- PAGINAS
+-- ============================================================
+local Pages, Opens = {}, {}
+
+local function page(name)
+    local f = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 0), Position = UDim2.fromOffset(0, 0),
+        BackgroundTransparency = 1, Visible = false,
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, Body)
+    new("UIListLayout", { Padding = UDim.new(0, 4) }, f)
+    new("UIPadding", { PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, f)
+    Pages[name] = f
+    return f
+end
+
+local function cat(name, order, icon)
+    local b = new("TextButton", {
+        Size = UDim2.fromOffset(250, 44), Position = UDim2.fromOffset(14, 292 + (order - 1) * 52),
+        BackgroundColor3 = C.card, BackgroundTransparency = 0.15, BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = C.dim,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = "     " .. name, AutoButtonColor = false,
+    }, Photo)
+    corner(b, 10)
+    local ic = new("TextLabel", {
+        Size = UDim2.fromOffset(26, 26), Position = UDim2.fromOffset(12, 9),
+        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 16,
+        TextColor3 = C.accent2, Text = icon,
+    }, b)
+
+    local function open()
+        for n, p in pairs(Pages) do p.Visible = (n == name) end
+        for n, o in pairs(Photo:GetChildren()) do
+            if o:IsA("TextButton") and o:FindFirstChildOfClass("TextLabel") then
+                local on = n == name
+                o.BackgroundColor3 = on and C.accent or C.card
+                o.BackgroundTransparency = on and 0.05 or 0.15
+                o.TextColor3 = on and Color3.new(1, 1, 1) or C.dim
+                o:FindFirstChildOfClass("TextLabel").TextColor3 = on and Color3.new(1, 1, 1) or C.accent2
+            end
+        end
+        Body.CanvasPosition = Vector2.new(0, 0)
+    end
+    Opens[name] = open
+    b.MouseButton1Click:Connect(open)
+end
+
+-- ============================================================
+-- DUNGEON
+-- ============================================================
+local pD = page("Dungeon")
+header(pD, "Dungeon Automation")
+toggle(row(pD, "Auto Select Cart (Prioridad)", "Elige cartas segun tu lista de prioridad"), "AutoCard")
+toggle(row(pD, "Auto Kill NPCs", "Fast attack continuo sobre los NPC"), "AutoKill")
+toggle(row(pD, "Fast Tween", "Tween ultra rapido y fluido"), "FastTween", function(v)
+    St.Speed = v and 460 or Cfg.TweenSpeed
+end)
+toggle(row(pD, "Auto Start Dungeon", "Inicia la dungeon sola al entrar"), "AutoStartDungeon")
+header(pD, "Ajustes de combate")
+toggle(row(pD, "Destruir shrines", "Rompe shrines y vents"), "DestroyProps")
+toggle(row(pD, "Instant Kill", "Pone la vida en 0 (extra)"), "InstantKill")
+toggle(row(pD, "Traer NPCs", "Acerca los NPC hacia ti"), "BringMobs")
+toggle(row(pD, "Auto Haki", "Activa Buso solo"), "AutoHaki")
+cycle(row(pD, "Metodo de posicion", "Above: encima · Orbit: girando"), "PosMethod", { "Above", "Orbit" })
+cycle(row(pD, "Arma", "Arma usada para atacar"), "Weapon", { "Melee", "Sword", "Blox Fruit" })
+slider(row(pD, "Radio de ataque", nil, 56), "AttackRange", 80, 500)
+slider(row(pD, "Altura", nil, 56), "Height", 5, 40)
+slider(row(pD, "Velocidad del tween", nil, 56), "TweenSpeed", 120, 600, function(v) St.Speed = v end)
+
+-- ============================================================
+-- PARTY
+-- ============================================================
+local pP = page("Party")
+header(pP, "Party Room (Lobby Dungeon)")
+toggle(row(pP, "Auto Join Dungeon", "Entra solo a una party con gente"), "AutoJoin")
+cycle(row(pP, "Personas requeridas", "Total de gente que debe haber"), "PlayersRequired", { 2, 3, 4 })
+toggle(row(pP, "Auto Start (Party)", "Inicia la dungeon al entrar"), "AutoStartParty")
+header(pP, "Diagnostico")
+local diagLbl = new("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Font = Enum.Font.Gotham,
+    TextSize = 10, TextColor3 = C.dim, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left, Text = "Sin datos todavia",
+}, pP)
+local function scanBtn()
+    local rooms = scanRooms()
+    if #rooms == 0 then
+        diagLbl.Text = "0 rooms. Dime que nombre sale y ajusto el patron."
+    else
+        local t = {}
+        for i = 1, math.min(#rooms, 3) do table.insert(t, rooms[i].obj.Name .. " (" .. rooms[i].count .. "/4)") end
+        diagLbl.Text = "Detectadas: " .. table.concat(t, " | ")
+    end
+end
+local scanWrap = new("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, pP)
+new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal }, scanWrap)
+button(scanWrap, "Escanear party rooms", scanBtn)
+
+-- ============================================================
+-- SETTINGS
+-- ============================================================
+local pS = page("Settings")
+header(pS, "Prioridad de cartas")
+toggle(row(pS, "Auto Confirmar", "Pulsa el boton de confirmar"), "CardConfirm")
+new("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham,
+    TextSize = 10, TextColor3 = C.dim, Text = "Arriba se elige primero.",
+}, pS)
+local list = new("Frame", { Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y }, pS)
+new("UIListLayout", { Padding = UDim.new(0, 3) }, list)
+
+local function buildList()
+    for _, c in ipairs(list:GetChildren()) do if c:IsA("Frame") then c:Destroy() end end
+    for i, n in ipairs(Cfg.CardPriority) do
+        local r = new("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = C.card, BackgroundTransparency = 0.2, BorderSizePixel = 0 }, list)
+        corner(r, 5)
+        new("TextLabel", {
+            Size = UDim2.new(1, -70, 1, 0), Position = UDim2.fromOffset(8, 0),
+            BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 11,
+            TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, Text = i .. ". " .. n,
+        }, r)
+        for k, d in ipairs({ "▲", "▼" }) do
+            local b = new("TextButton", {
+                Size = UDim2.fromOffset(24, 20), Position = UDim2.new(1, -56 + (k - 1) * 26, 0, 3),
+                BackgroundColor3 = C.panel, BorderSizePixel = 0, Font = Enum.Font.GothamBold,
+                TextSize = 10, TextColor3 = C.accent2, Text = d, AutoButtonColor = false,
+            }, r)
+            corner(b, 4)
+            b.MouseButton1Click:Connect(function()
+                local j = d == "▲" and i - 1 or i + 1
+                if Cfg.CardPriority[j] then
+                    Cfg.CardPriority[i], Cfg.CardPriority[j] = Cfg.CardPriority[j], Cfg.CardPriority[i]
+                    buildList()
+                end
+            end)
+        end
+    end
+end
+buildList()
+
+-- ============================================================
+-- MISC
+-- ============================================================
+local pM = page("Misc")
+header(pM, "Extra Options")
+toggle(row(pM, "Auto Load Script", "Reejecuta al cambiar de server"), "AutoLoad", function(v)
+    if v and Cfg.ScriptURL ~= "" then
+        safe(function()
+            local s = "task.wait(1) loadstring(game:HttpGet('" .. Cfg.ScriptURL .. "'))()"
+            if syn and syn.queue_on_teleport then syn.queue_on_teleport(s) else queue_on_teleport(s) end
+        end)
+    end
+end)
+textbox(pM, "ScriptURL", "URL raw del script")
+toggle(row(pM, "Anti AFK", "Evita kick por inactividad"), "AntiAFK")
+header(pM, "Estado")
+local statLbl = new("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 48), BackgroundTransparency = 1, Font = Enum.Font.Gotham,
+    TextSize = 10, TextColor3 = C.dim, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left, Text = "",
+}, pM)
+
+-- ============================================================
+-- LOGO
+-- ============================================================
+local Logo = new("TextButton", {
+    Size = UDim2.fromOffset(120, 120),
+    Position = Cfg.LogoPos and UDim2.fromOffset(Cfg.LogoPos.X, Cfg.LogoPos.Y) or UDim2.new(0.5, 470, 0.5, -190),
+    BackgroundColor3 = C.panel, BorderSizePixel = 0, Text = "", AutoButtonColor = false,
+}, SG)
+corner(Logo, 999)
+stroke(Logo, C.accent, 2)
+local LI = new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = IMG_LOGO, ScaleType = Enum.ScaleType.Crop }, Logo)
+corner(LI, 999)
+
+local dragging, sp, sf
+Logo.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        sp = i.Position
+        sf = Logo.Position
+        i.Changed:Connect(function()
+            if i.UserInputState == Enum.UserInputState.End then
+                dragging = false
+                Cfg.LogoPos = { X = Logo.Position.X.Offset, Y = Logo.Position.Y.Offset }
+            end
+        end)
+    end
+end)
+UIS.InputChanged:Connect(function(i)
+    if not dragging then return end
+    if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+    local d = i.Position - sp
+    Logo.Position = UDim2.new(sf.X.Scale, sf.X.Offset + d.X, sf.Y.Scale, sf.Y.Offset + d.Y)
+end)
+Logo.MouseButton1Click:Connect(function()
+    Main.Visible = not Main.Visible
+end)
+
+-- ============================================================
+-- BOTONES SUPERIORES
+-- ============================================================
+topBtn("–", 464, function() Main.Visible = false end)
+topBtn("X", 498, function()
+    St.Run = false
+    stopTween()
+    Cfg.AutoKill = false
+    Cfg.AutoCard = false
+    Cfg.AutoJoin = false
+    safe(saveOptions)
+    SG:Destroy()
+    getgenv().TTFlexRunning = false
+end)
+
+local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+Scale.Scale = math.clamp(vp.X / 1000, 0.5, 1.1)
+if workspace.CurrentCamera then
+    workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+        local v = workspace.CurrentCamera.ViewportSize
+        Scale.Scale = math.clamp(v.X / 1000, 0.5, 1.1)
+    end)
+end
+
+-- ============================================================
+-- LOOPS
+-- ============================================================
+task.spawn(function()
+    while St.Run do
+        task.wait(0.1)
+        if not alive() then
+            stopTween()
+            St.Status = "Esperando respawn"
+        else
+            if St.Active then noclip() end
+            safe(cards)
+            if dungeon() then
+                if Cfg.AutoKill then safe(dungeonStep) end
+            else
+                safe(partyStep)
+            end
+        end
+        if Status.Text ~= St.Status then Status.Text = St.Status end
+    end
+end)
+
+task.spawn(function()
+    local t = 0
+    while St.Run do
+        task.wait(0.5)
+        t += 0.5
+        if t >= 1 then
+            t = 0
+            local d = dungeon()
+            statLbl.Text = string.format("Dungeon: %s · NPCs: %d · Rooms: %d · Cartas: %s",
+                d and "SI" or "no",
+                #Enemies:GetChildren(),
+                #St.Rooms,
+                Cfg.AutoCard and "on" or "off")
+        end
+        if Cfg.AntiAFK and math.floor(tick()) % 60 == 0 then
+            safe(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton1(Vector2.new(0, 0))
+            end)
+        end
+    end
+end)
+
+if Cfg.AutoLoad and Cfg.ScriptURL ~= "" then
+    safe(function()
+        local s = "task.wait(1) loadstring(game:HttpGet('" .. Cfg.ScriptURL .. "'))()"
+        if syn and syn.queue_on_teleport then syn.queue_on_teleport(s) else queue_on_teleport(s) end
+    end)
+end
+
+St.Speed = Cfg.FastTween and 460 or Cfg.TweenSpeed
+safe(Opens["Dungeon"])
